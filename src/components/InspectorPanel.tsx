@@ -2,17 +2,37 @@ import React from 'react';
 import { AlertTriangle, CheckCircle2, RotateCw, Trash2 } from 'lucide-react';
 import {
   BjtPolarity,
+  BridgeRectifierModelId,
+  CapacitorTypeId,
   CircuitComponent,
+  DiodeModelId,
+  DualDiodeConfig,
+  DualDiodeModelId,
   ErcIssue,
+  InductorTypeId,
   JfetPolarity,
   LedColor,
   MicrophoneType,
   MosfetPolarity,
   OpAmpPreset,
+  PotentiometerTaper,
+  ResistorTypeId,
   ScopeProbe,
   WaveformType,
 } from '../types/circuit';
 import { getComponentTypeLabelFa } from '../engine/solver';
+import {
+  BRIDGE_MODELS,
+  CAPACITOR_TYPES,
+  computeEffectiveResistance,
+  computePotentiometerResistances,
+  DIODE_MODELS,
+  DUAL_DIODE_MODELS,
+  INDUCTOR_TYPES,
+  RESISTOR_TYPES,
+  ZENER_STANDARD_VOLTAGES,
+} from '../engine/componentCatalog';
+import { formatEng } from '../engine/measurements';
 
 const OPAMP_PRESETS: Record<
   Exclude<OpAmpPreset, 'custom'>,
@@ -177,64 +197,429 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
 
             {/* Resistor */}
-            {selectedComponent.type === 'resistor' && (
-              <div>
-                <label className="block text-xs text-[#A09C92] mb-1">مقاومت (اهم Ω)</label>
-                <input
-                  type="number"
-                  dir="ltr"
-                  step="any"
-                  min={0.01}
-                  value={selectedComponent.params.resistance ?? 1000}
-                  onChange={(e) =>
-                    onUpdateParams(selectedComponent.id, {
-                      resistance: Math.max(0.01, Number(e.target.value) || 1000),
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
-                />
-              </div>
-            )}
+            {selectedComponent.type === 'resistor' && (() => {
+              const rType = selectedComponent.params.resistorType ?? 'carbon_film';
+              const effR = computeEffectiveResistance(selectedComponent);
+              return (
+                <div className="space-y-2.5">
+                  <div>
+                    <label htmlFor="resistor-type-select" className="block text-xs text-[#A09C92] mb-1">
+                      نوع / تکنولوژی مقاومت
+                    </label>
+                    <select
+                      id="resistor-type-select"
+                      value={rType}
+                      onChange={(e) => {
+                        const nextType = e.target.value as ResistorTypeId;
+                        const spec = RESISTOR_TYPES[nextType];
+                        onUpdateParams(selectedComponent.id, {
+                          resistorType: nextType,
+                          resistance:
+                            nextType === 'shunt'
+                              ? 0.1
+                              : nextType === 'ntc'
+                              ? 10000
+                              : selectedComponent.params.resistance ?? spec.defaultResistance,
+                          r25:
+                            nextType === 'ntc'
+                              ? 10000
+                              : nextType === 'ptc'
+                              ? 1000
+                              : selectedComponent.params.r25,
+                          temperatureC: selectedComponent.params.temperatureC ?? 25,
+                          thermistorBeta: nextType === 'ntc' ? 3950 : nextType === 'ptc' ? 2500 : undefined,
+                          lightLevel: selectedComponent.params.lightLevel ?? 50,
+                          powerRating: spec.defaultPower,
+                          tolerance: spec.defaultTolerance,
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                    >
+                      {Object.values(RESISTOR_TYPES).map((spec) => (
+                        <option key={spec.id} value={spec.id}>
+                          {spec.labelFa}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {(rType === 'carbon_film' || rType === 'metal_film' || rType === 'shunt') && (
+                    <div>
+                      <label className="block text-xs text-[#A09C92] mb-1">
+                        {rType === 'shunt' ? 'مقاومت شنت (اهم Ω — مثلاً 0.01 یا 0.1)' : 'مقاومت (اهم Ω)'}
+                      </label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        step="any"
+                        min={0.001}
+                        value={selectedComponent.params.resistance ?? 1000}
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            resistance: Math.max(0.001, Number(e.target.value) || 0.1),
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {(rType === 'ntc' || rType === 'ptc') && (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-xs text-[#A09C92] mb-1">R در 25°C (Ω)</label>
+                          <input
+                            type="number"
+                            dir="ltr"
+                            step="any"
+                            min={1}
+                            value={selectedComponent.params.r25 ?? selectedComponent.params.resistance ?? 10000}
+                            onChange={(e) =>
+                              onUpdateParams(selectedComponent.id, {
+                                r25: Math.max(1, Number(e.target.value) || 10000),
+                              })
+                            }
+                            className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs text-[#A09C92] mb-1">ضریب Beta (K)</label>
+                          <input
+                            type="number"
+                            dir="ltr"
+                            min={500}
+                            max={6000}
+                            step={50}
+                            value={selectedComponent.params.thermistorBeta ?? (rType === 'ntc' ? 3950 : 2500)}
+                            onChange={(e) =>
+                              onUpdateParams(selectedComponent.id, {
+                                thermistorBeta: Math.max(500, Number(e.target.value) || 3950),
+                              })
+                            }
+                            className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between text-xs text-[#A09C92] mb-1">
+                          <label htmlFor="thermistor-temp">دمای محیط (زنده)</label>
+                          <span dir="ltr" className="font-mono text-[#F3C669]">
+                            {Math.round(selectedComponent.params.temperatureC ?? 25)}°C → {formatEng(effR, 'Ω', 1)}
+                          </span>
+                        </div>
+                        <input
+                          id="thermistor-temp"
+                          type="range"
+                          min={-20}
+                          max={120}
+                          step={1}
+                          value={selectedComponent.params.temperatureC ?? 25}
+                          onChange={(e) =>
+                            onUpdateParams(selectedComponent.id, {
+                              temperatureC: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-[#D4AF37]"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {rType === 'ldr' && (
+                    <div>
+                      <div className="flex items-center justify-between text-xs text-[#A09C92] mb-1">
+                        <label htmlFor="ldr-light">شدت نور محیط (زنده)</label>
+                        <span dir="ltr" className="font-mono text-[#F3C669]">
+                          {Math.round(selectedComponent.params.lightLevel ?? 50)}% → {formatEng(effR, 'Ω', 1)}
+                        </span>
+                      </div>
+                      <input
+                        id="ldr-light"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={selectedComponent.params.lightLevel ?? 50}
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            lightLevel: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#D4AF37]"
+                      />
+                      <div className="flex justify-between text-[10px] text-[#A09C92] mt-0.5">
+                        <span>تاریکی (1MΩ)</span>
+                        <span>نور کامل (100Ω)</span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[11px] text-[#A09C92] mb-1">توان مجاز (W)</label>
+                      <select
+                        value={selectedComponent.params.powerRating ?? 0.25}
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            powerRating: Number(e.target.value),
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      >
+                        {[0.25, 0.5, 1, 2, 5].map((w) => (
+                          <option key={w} value={w}>{`${w}W`}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[#A09C92] mb-1">تلرانس</label>
+                      <div className="grid grid-cols-2 gap-1">
+                        {([1, 5] as const).map((tol) => (
+                          <button
+                            key={tol}
+                            type="button"
+                            onClick={() => onUpdateParams(selectedComponent.id, { tolerance: tol })}
+                            className={`py-1 rounded text-[11px] font-mono border transition-colors ${
+                              (selectedComponent.params.tolerance ?? 5) === tol
+                                ? 'bg-[#D4AF37]/15 border-[#D4AF37]/60 text-[#F3C669]'
+                                : 'bg-[#1D1D22] border-[#2E2E35] text-[#A09C92]'
+                            }`}
+                          >
+                            {`±${tol}%`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Potentiometer (3-Pin) */}
+            {selectedComponent.type === 'potentiometer' && (() => {
+              const { rTop, rBot } = computePotentiometerResistances(selectedComponent);
+              return (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs text-[#A09C92] mb-1">منحنی ولوم (Taper)</label>
+                    <select
+                      value={selectedComponent.params.potTaper ?? 'linear'}
+                      onChange={(e) =>
+                        onUpdateParams(selectedComponent.id, {
+                          potTaper: e.target.value as PotentiometerTaper,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                    >
+                      <option value="linear">خطی (Linear — Type B)</option>
+                      <option value="log">لگاریتمی صوتی (Audio Log — Type A)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-[#A09C92] mb-1">مقاومت کل (اهم Ω)</label>
+                    <input
+                      type="number"
+                      dir="ltr"
+                      step="any"
+                      min={10}
+                      value={selectedComponent.params.resistance ?? 10000}
+                      onChange={(e) =>
+                        onUpdateParams(selectedComponent.id, {
+                          resistance: Math.max(10, Number(e.target.value) || 10000),
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-xs text-[#A09C92] mb-1">
+                      <label htmlFor="pot-wiper-slider">موقعیت ولوم (زنده)</label>
+                      <span dir="ltr" className="font-mono text-[#F3C669]">
+                        {Math.round(selectedComponent.params.wiperPos ?? 50)}%
+                      </span>
+                    </div>
+                    <input
+                      id="pot-wiper-slider"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={selectedComponent.params.wiperPos ?? 50}
+                      onChange={(e) =>
+                        onUpdateParams(selectedComponent.id, {
+                          wiperPos: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#D4AF37]"
+                    />
+                    <div className="flex justify-between text-[10px] font-mono text-[#A09C92] mt-1" dir="ltr">
+                      <span>1–W: {formatEng(rTop, 'Ω', 1)}</span>
+                      <span>W–2: {formatEng(rBot, 'Ω', 1)}</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Capacitor */}
             {selectedComponent.type === 'capacitor' && (
-              <div>
-                <label className="block text-xs text-[#A09C92] mb-1">ظرفیت (میکروفاراد µF)</label>
-                <input
-                  type="number"
-                  dir="ltr"
-                  step="any"
-                  min={0.0001}
-                  value={Number(((selectedComponent.params.capacitance ?? 1e-6) * 1e6).toPrecision(6))}
-                  onChange={(e) =>
-                    onUpdateParams(selectedComponent.id, {
-                      capacitance: Math.max(1e-12, (Number(e.target.value) || 1) * 1e-6),
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
-                />
+              <div className="space-y-2.5">
+                <div>
+                  <label htmlFor="cap-type-select" className="block text-xs text-[#A09C92] mb-1">
+                    نوع / تکنولوژی خازن
+                  </label>
+                  <select
+                    id="cap-type-select"
+                    value={selectedComponent.params.capType ?? 'electrolytic'}
+                    onChange={(e) => {
+                      const nextCap = e.target.value as CapacitorTypeId;
+                      const spec = CAPACITOR_TYPES[nextCap];
+                      onUpdateParams(selectedComponent.id, {
+                        capType: nextCap,
+                        esr: spec.defaultEsr,
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                  >
+                    {Object.values(CAPACITOR_TYPES).map((spec) => (
+                      <option key={spec.id} value={spec.id}>
+                        {spec.labelFa}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs text-[#A09C92] mb-1">ظرفیت (µF)</label>
+                    <input
+                      type="number"
+                      dir="ltr"
+                      step="any"
+                      min={0.000001}
+                      value={Number(((selectedComponent.params.capacitance ?? 1e-6) * 1e6).toPrecision(6))}
+                      onChange={(e) =>
+                        onUpdateParams(selectedComponent.id, {
+                          capacitance: Math.max(1e-12, (Number(e.target.value) || 1) * 1e-6),
+                        })
+                      }
+                      className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#A09C92] mb-1">مقاومت سری ESR (Ω)</label>
+                    <input
+                      type="number"
+                      dir="ltr"
+                      step={0.05}
+                      min={0}
+                      value={selectedComponent.params.esr ?? 0}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        onUpdateParams(selectedComponent.id, {
+                          esr: Number.isFinite(v) ? Math.max(0, v) : 0,
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
+                </div>
               </div>
             )}
 
             {/* Inductor */}
-            {selectedComponent.type === 'inductor' && (
-              <div>
-                <label className="block text-xs text-[#A09C92] mb-1">اندوکتانس (میلی‌هانری mH)</label>
-                <input
-                  type="number"
-                  dir="ltr"
-                  step="any"
-                  min={0.001}
-                  value={Number(((selectedComponent.params.inductance ?? 1e-3) * 1e3).toPrecision(6))}
-                  onChange={(e) =>
-                    onUpdateParams(selectedComponent.id, {
-                      inductance: Math.max(1e-9, (Number(e.target.value) || 1) * 1e-3),
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
-                />
-              </div>
-            )}
+            {selectedComponent.type === 'inductor' && (() => {
+              const lType = selectedComponent.params.inductorType ?? 'air_core';
+              return (
+                <div className="space-y-2.5">
+                  <div>
+                    <label htmlFor="inductor-type-select" className="block text-xs text-[#A09C92] mb-1">
+                      نوع هسته سلف
+                    </label>
+                    <select
+                      id="inductor-type-select"
+                      value={lType}
+                      onChange={(e) => {
+                        const nextL = e.target.value as InductorTypeId;
+                        const spec = INDUCTOR_TYPES[nextL];
+                        onUpdateParams(selectedComponent.id, {
+                          inductorType: nextL,
+                          dcr: spec.defaultDcr,
+                          iSat: spec.defaultISat ?? 0,
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                    >
+                      {Object.values(INDUCTOR_TYPES).map((spec) => (
+                        <option key={spec.id} value={spec.id}>
+                          {spec.labelFa}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs text-[#A09C92] mb-1">اندوکتانس (mH)</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        step="any"
+                        min={0.001}
+                        value={Number(((selectedComponent.params.inductance ?? 1e-3) * 1e3).toPrecision(6))}
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            inductance: Math.max(1e-9, (Number(e.target.value) || 1) * 1e-3),
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#A09C92] mb-1">مقاومت DC (DCR Ω)</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        step={0.05}
+                        min={0}
+                        value={selectedComponent.params.dcr ?? 0}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          onUpdateParams(selectedComponent.id, {
+                            dcr: Number.isFinite(v) ? Math.max(0, v) : 0,
+                          });
+                        }}
+                        className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {lType !== 'air_core' && (
+                    <div>
+                      <label className="block text-xs text-[#A09C92] mb-1">
+                        جریان اشباع مغناطیسی Isat (آمپر A)
+                      </label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        step={0.2}
+                        min={0.05}
+                        value={selectedComponent.params.iSat ?? 2.0}
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            iSat: Math.max(0.05, Number(e.target.value) || 2.0),
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Voltage Source */}
             {selectedComponent.type === 'voltage_source' && (
@@ -368,6 +753,174 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     }}
                     className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
                   />
+                </div>
+              </div>
+            )}
+
+            {/* Diode (1N4148, 1N4007, Schottky, Ultra-Fast, Zener) */}
+            {selectedComponent.type === 'diode' && (() => {
+              const dm = selectedComponent.params.diodeModel ?? '1N4148';
+              const spec = DIODE_MODELS[dm];
+              return (
+                <div className="space-y-2.5">
+                  <div>
+                    <label htmlFor="diode-model-select" className="block text-xs text-[#A09C92] mb-1">
+                      نوع / مدل دیود
+                    </label>
+                    <select
+                      id="diode-model-select"
+                      value={dm}
+                      onChange={(e) => {
+                        const nextId = e.target.value as DiodeModelId;
+                        const nextSpec = DIODE_MODELS[nextId];
+                        onUpdateParams(selectedComponent.id, {
+                          diodeModel: nextId,
+                          saturationCurrent: nextSpec.Is,
+                          idealityFactor: nextSpec.n,
+                          diodeRs: nextSpec.rs,
+                          trr: nextSpec.trr,
+                          zenerVoltage:
+                            nextId === 'zener'
+                              ? selectedComponent.params.zenerVoltage ?? nextSpec.defaultZenerV ?? 5.1
+                              : 0,
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                    >
+                      {Object.values(DIODE_MODELS).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.labelFa}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="mt-1 text-[11px] text-[#A09C92] leading-relaxed">
+                      {spec.descriptionFa}
+                    </div>
+                  </div>
+
+                  {dm === 'zener' && (
+                    <div className="space-y-1.5">
+                      <label className="block text-xs text-[#A09C92]">ولتاژ شکست زنر Vz (ولت)</label>
+                      <div className="grid grid-cols-5 gap-1">
+                        {ZENER_STANDARD_VOLTAGES.map((vz) => (
+                          <button
+                            key={vz}
+                            type="button"
+                            onClick={() =>
+                              onUpdateParams(selectedComponent.id, { zenerVoltage: vz })
+                            }
+                            className={`py-1 rounded text-[10px] font-mono border transition-colors ${
+                              Math.abs((selectedComponent.params.zenerVoltage ?? 5.1) - vz) < 0.05
+                                ? 'bg-[#D4AF37]/15 border-[#D4AF37]/60 text-[#F3C669]'
+                                : 'bg-[#1D1D22] border-[#2E2E35] text-[#E2DDD3]'
+                            }`}
+                          >
+                            {`${vz}V`}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        step={0.1}
+                        min={1.8}
+                        max={60}
+                        value={selectedComponent.params.zenerVoltage ?? 5.1}
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            zenerVoltage: Math.max(1.8, Number(e.target.value) || 5.1),
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-[#A09C92] bg-[#141418] p-2 rounded border border-[#2E2E35]" dir="ltr">
+                    <div>Rs: {selectedComponent.params.diodeRs ?? spec.rs} Ω</div>
+                    <div>
+                      trr:{' '}
+                      {(selectedComponent.params.trr ?? spec.trr) === 0
+                        ? '0 ns'
+                        : (selectedComponent.params.trr ?? spec.trr) >= 1e-6
+                        ? `${((selectedComponent.params.trr ?? spec.trr) * 1e6).toFixed(1)} µs`
+                        : `${Math.round((selectedComponent.params.trr ?? spec.trr) * 1e9)} ns`}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Bridge Rectifier (4-Pin) */}
+            {selectedComponent.type === 'bridge_rectifier' && (
+              <div>
+                <label htmlFor="bridge-model-select" className="block text-xs text-[#A09C92] mb-1">
+                  مدل پل دیود (۴ پایه آماده)
+                </label>
+                <select
+                  id="bridge-model-select"
+                  value={selectedComponent.params.bridgeModel ?? 'MB6S'}
+                  onChange={(e) =>
+                    onUpdateParams(selectedComponent.id, {
+                      bridgeModel: e.target.value as BridgeRectifierModelId,
+                    })
+                  }
+                  className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                >
+                  {Object.values(BRIDGE_MODELS).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.labelFa}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Dual Diode / Dual Schottky (3-Pin) */}
+            {selectedComponent.type === 'dual_diode' && (
+              <div className="space-y-2.5">
+                <div>
+                  <label htmlFor="dual-diode-select" className="block text-xs text-[#A09C92] mb-1">
+                    مدل دیود دوبل / شاتکی ۳ پایه
+                  </label>
+                  <select
+                    id="dual-diode-select"
+                    value={selectedComponent.params.dualDiodeModel ?? 'MBR20100CT'}
+                    onChange={(e) => {
+                      const id = e.target.value as DualDiodeModelId;
+                      const spec = DUAL_DIODE_MODELS[id];
+                      onUpdateParams(selectedComponent.id, {
+                        dualDiodeModel: id,
+                        dualDiodeConfig: spec.config,
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                  >
+                    {Object.values(DUAL_DIODE_MODELS).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.labelFa}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-[#A09C92] mb-1">آرایش پایه مشترک</label>
+                  <select
+                    value={
+                      selectedComponent.params.dualDiodeConfig ??
+                      DUAL_DIODE_MODELS[selectedComponent.params.dualDiodeModel ?? 'MBR20100CT'].config
+                    }
+                    onChange={(e) =>
+                      onUpdateParams(selectedComponent.id, {
+                        dualDiodeConfig: e.target.value as DualDiodeConfig,
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                  >
+                    <option value="common_cathode">کاتد مشترک (Common Cathode)</option>
+                    <option value="common_anode">آند مشترک (Common Anode)</option>
+                  </select>
                 </div>
               </div>
             )}
@@ -595,90 +1148,91 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <label className="block text-xs text-[#A09C92] mb-1">پریسِت ترانس صوتی / تغذیه</label>
                   <select
                     value={selectedComponent.params.transformerPreset ?? 'power'}
-                    onChange={(e) => {
-                      const key = e.target.value as keyof typeof TRANSFORMER_PRESETS;
-                      const preset = TRANSFORMER_PRESETS[key];
-                      onUpdateParams(selectedComponent.id, {
-                        transformerPreset: key,
-                        primaryInductance: preset.primaryInductance,
-                        turnsRatio: preset.turnsRatio,
-                        couplingCoeff: preset.couplingCoeff,
-                        windingResistance: preset.windingResistance,
-                      });
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
-                  >
-                    {Object.entries(TRANSFORMER_PRESETS).map(([k, info]) => (
-                      <option key={k} value={k}>
-                        {info.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                      onChange={(e) => {
+                        const key = e.target.value as keyof typeof TRANSFORMER_PRESETS;
+                        const preset = TRANSFORMER_PRESETS[key];
+                        onUpdateParams(selectedComponent.id, {
+                          transformerPreset: key,
+                          primaryInductance: preset.primaryInductance,
+                          turnsRatio: preset.turnsRatio,
+                          couplingCoeff: preset.couplingCoeff,
+                          windingResistance: preset.windingResistance,
+                          primaryWindingResistance: preset.windingResistance,
+                          secondaryWindingResistance: preset.windingResistance,
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                    >
+                      {Object.entries(TRANSFORMER_PRESETS).map(([k, info]) => (
+                        <option key={k} value={k}>
+                          {info.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-                <div>
-                  <div className="text-[11px] text-[#A09C92] mb-1">نسبت تبدیل سریع</div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {[
-                      { label: 'کاهنده 2:1', ratio: 0.5 },
-                      { label: 'ایزوله 1:1', ratio: 1.0 },
-                      { label: 'افزاینده 1:2', ratio: 2.0 },
-                    ].map((opt) => (
-                      <button
-                        key={opt.ratio}
-                        type="button"
-                        onClick={() =>
-                          onUpdateParams(selectedComponent.id, { turnsRatio: opt.ratio })
+                  <div>
+                    <div className="text-[11px] text-[#A09C92] mb-1">نسبت تبدیل سریع</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {[
+                        { label: 'کاهنده 2:1', ratio: 0.5 },
+                        { label: 'ایزوله 1:1', ratio: 1.0 },
+                        { label: 'افزاینده 1:2', ratio: 2.0 },
+                      ].map((opt) => (
+                        <button
+                          key={opt.ratio}
+                          type="button"
+                          onClick={() =>
+                            onUpdateParams(selectedComponent.id, { turnsRatio: opt.ratio })
+                          }
+                          className={`px-1.5 py-1 rounded text-[10px] border transition-colors ${
+                            Math.abs((selectedComponent.params.turnsRatio ?? 1) - opt.ratio) < 0.01
+                              ? 'bg-[#D4AF37]/15 border-[#D4AF37]/60 text-[#F3C669]'
+                              : 'bg-[#1D1D22] border-[#2E2E35] text-[#E2DDD3] hover:border-[#D4AF37]/45'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs text-[#A09C92] mb-1">سلف اولیه L1 (mH)</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        min={0.1}
+                        step={10}
+                        value={Number(((selectedComponent.params.primaryInductance ?? 0.1) * 1e3).toPrecision(5))}
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            primaryInductance: Math.max(1e-5, (Number(e.target.value) || 100) * 1e-3),
+                          })
                         }
-                        className={`px-1.5 py-1 rounded text-[10px] border transition-colors ${
-                          Math.abs((selectedComponent.params.turnsRatio ?? 1) - opt.ratio) < 0.01
-                            ? 'bg-[#D4AF37]/15 border-[#D4AF37]/60 text-[#F3C669]'
-                            : 'bg-[#1D1D22] border-[#2E2E35] text-[#E2DDD3] hover:border-[#D4AF37]/45'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                        className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#A09C92] mb-1">نسبت دور (N2/N1)</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        min={0.05}
+                        max={20}
+                        step={0.1}
+                        value={selectedComponent.params.turnsRatio ?? 1.0}
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            turnsRatio: Math.max(0.05, Number(e.target.value) || 1.0),
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-xs text-[#A09C92] mb-1">سلف اولیه L1 (mH)</label>
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={0.1}
-                      step={10}
-                      value={Number(((selectedComponent.params.primaryInductance ?? 0.1) * 1e3).toPrecision(5))}
-                      onChange={(e) =>
-                        onUpdateParams(selectedComponent.id, {
-                          primaryInductance: Math.max(1e-5, (Number(e.target.value) || 100) * 1e-3),
-                        })
-                      }
-                      className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-[#A09C92] mb-1">نسبت دور (N2/N1)</label>
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={0.05}
-                      max={20}
-                      step={0.1}
-                      value={selectedComponent.params.turnsRatio ?? 1.0}
-                      onChange={(e) =>
-                        onUpdateParams(selectedComponent.id, {
-                          turnsRatio: Math.max(0.05, Number(e.target.value) || 1.0),
-                        })
-                      }
-                      className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-xs text-[#A09C92] mb-1">ضریب کوپلاژ (k)</label>
                     <input
@@ -696,23 +1250,49 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs text-[#A09C92] mb-1">مقاومت سیم‌پیچ (Ω)</label>
-                    <input
-                      type="number"
-                      dir="ltr"
-                      min={0.01}
-                      step={0.5}
-                      value={selectedComponent.params.windingResistance ?? 0.1}
-                      onChange={(e) =>
-                        onUpdateParams(selectedComponent.id, {
-                          windingResistance: Math.max(0.001, Number(e.target.value) || 0.1),
-                        })
-                      }
-                      className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
-                    />
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs text-[#A09C92] mb-1">مقاومت اولیه (Ω)</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        min={0.01}
+                        step={0.5}
+                        value={
+                          selectedComponent.params.primaryWindingResistance ??
+                          selectedComponent.params.windingResistance ??
+                          0.1
+                        }
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            primaryWindingResistance: Math.max(0.001, Number(e.target.value) || 0.1),
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#A09C92] mb-1">مقاومت ثانویه (Ω)</label>
+                      <input
+                        type="number"
+                        dir="ltr"
+                        min={0.01}
+                        step={0.5}
+                        value={
+                          selectedComponent.params.secondaryWindingResistance ??
+                          selectedComponent.params.windingResistance ??
+                          0.1
+                        }
+                        onChange={(e) =>
+                          onUpdateParams(selectedComponent.id, {
+                            secondaryWindingResistance: Math.max(0.001, Number(e.target.value) || 0.1),
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded bg-[#1D1D22] border border-[#2E2E35] text-xs font-mono text-[#F2EFE9] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
                   </div>
-                </div>
 
                 <div className="space-y-1.5 pt-1">
                   <label className="flex items-center gap-2 text-xs text-[#E2DDD3] cursor-pointer">

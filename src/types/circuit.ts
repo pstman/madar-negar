@@ -1,10 +1,13 @@
 export type ComponentType =
   | 'ground'
   | 'resistor'
+  | 'potentiometer'
   | 'capacitor'
   | 'inductor'
   | 'voltage_source'
   | 'diode'
+  | 'bridge_rectifier'
+  | 'dual_diode'
   | 'led'
   | 'switch'
   | 'current_probe'
@@ -25,6 +28,31 @@ export type JfetPolarity = 'njfet' | 'pjfet';
 export type MicrophoneType = 'electret' | 'dynamic' | 'condenser';
 export type OpAmpPreset = 'custom' | 'tl072' | 'ne5532' | 'jrc4558' | 'lm358';
 
+// Real-world component sub-models
+export type DiodeModelId =
+  | '1N4148'
+  | '1N4007'
+  | '1N5819'
+  | 'SS34'
+  | 'UF4007'
+  | 'BYV27'
+  | 'zener';
+export type BridgeRectifierModelId = 'MB6S' | 'KBPC' | 'schottky_bridge';
+export type DualDiodeModelId = 'MBR20100CT' | 'BAT54C' | 'BAT54A';
+export type DualDiodeConfig = 'common_cathode' | 'common_anode';
+
+export type ResistorTypeId =
+  | 'carbon_film'
+  | 'metal_film'
+  | 'shunt'
+  | 'ntc'
+  | 'ptc'
+  | 'ldr';
+export type PotentiometerTaper = 'linear' | 'log';
+
+export type CapacitorTypeId = 'electrolytic' | 'ceramic' | 'film' | 'tantalum';
+export type InductorTypeId = 'air_core' | 'ferrite_core' | 'power_choke';
+
 export interface Point {
   x: number;
   y: number;
@@ -32,8 +60,26 @@ export interface Point {
 
 export interface ComponentParams {
   resistance?: number; // Ohms
+  resistorType?: ResistorTypeId;
+  powerRating?: number; // Watts (0.25, 0.5, 1, 2, 5)
+  tolerance?: 1 | 5; // %
+  temperatureC?: number; // Celsius for NTC/PTC
+  thermistorBeta?: number; // B25/85 constant for NTC/PTC (K)
+  r25?: number; // Reference R at 25°C for NTC/PTC
+  lightLevel?: number; // 0..100 % illumination for LDR
+  // Potentiometer parameters
+  potTaper?: PotentiometerTaper;
+  wiperPos?: number; // 0..100 (%)
+  // Capacitor parameters
   capacitance?: number; // Farads
+  capType?: CapacitorTypeId;
+  esr?: number; // Equivalent Series Resistance (Ohms)
+  // Inductor parameters
   inductance?: number; // Henries
+  inductorType?: InductorTypeId;
+  dcr?: number; // DC winding resistance (Ohms)
+  iSat?: number; // Saturation current (Amps)
+  // Voltage source parameters
   waveform?: WaveformType;
   amplitude?: number; // Volts (peak for AC/Square/Triangle, high level for Pulse, DC value for DC)
   offset?: number; // Volts DC offset
@@ -41,6 +87,14 @@ export interface ComponentParams {
   phase?: number; // Degrees
   dutyCycle?: number; // 0.05 .. 0.95
   rInternal?: number; // Internal series ESR for voltage sources (Ohms)
+  // Diode / LED / Bridge / Dual Diode parameters
+  diodeModel?: DiodeModelId;
+  diodeRs?: number; // Series bulk resistance (Ohms)
+  trr?: number; // Reverse recovery transit time (Seconds)
+  zenerVoltage?: number; // Zener breakdown voltage Vz (Volts)
+  bridgeModel?: BridgeRectifierModelId;
+  dualDiodeModel?: DualDiodeModelId;
+  dualDiodeConfig?: DualDiodeConfig;
   saturationCurrent?: number; // Is (Amps)
   idealityFactor?: number; // n
   ledColor?: LedColor;
@@ -65,7 +119,9 @@ export interface ComponentParams {
   couplingCoeff?: number; // k (0 .. 0.999)
   primaryCenterTap?: boolean;
   secondaryCenterTap?: boolean;
-  windingResistance?: number; // Series winding resistance (Ohms)
+  windingResistance?: number; // Fallback series winding resistance (Ohms)
+  primaryWindingResistance?: number; // Primary series resistance (Ohms)
+  secondaryWindingResistance?: number; // Secondary series resistance (Ohms)
   // Op-Amp parameters
   opampPreset?: OpAmpPreset;
   aol?: number; // Open-loop gain

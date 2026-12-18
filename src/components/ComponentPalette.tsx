@@ -34,15 +34,18 @@ const BASIC_ITEMS: PaletteItem[] = [
   { type: 'ground', title: 'زمین (GND)', symbolTag: 'GND' },
   { type: 'voltage_source', title: 'منبع ولتاژ', symbolTag: 'V' },
   { type: 'resistor', title: 'مقاومت', symbolTag: 'R' },
+  { type: 'potentiometer', title: 'پتانسیومتر', symbolTag: 'POT' },
   { type: 'capacitor', title: 'خازن', symbolTag: 'C' },
   { type: 'inductor', title: 'سلف', symbolTag: 'L' },
-  { type: 'diode', title: 'دیود', symbolTag: 'D' },
-  { type: 'led', title: 'دیود نورانی (LED)', symbolTag: 'LED' },
+  { type: 'diode', title: 'دیود / زنر', symbolTag: 'D' },
+  { type: 'led', title: 'دیود LED', symbolTag: 'LED' },
   { type: 'switch', title: 'کلید دستی', symbolTag: 'SW' },
   { type: 'current_probe', title: 'پروب جریان', symbolTag: 'I' },
 ];
 
 const SEMI_AUDIO_ITEMS: PaletteItem[] = [
+  { type: 'bridge_rectifier', title: 'پل دیود (Bridge)', symbolTag: 'BR' },
+  { type: 'dual_diode', title: 'دیود دوبل شاتکی', symbolTag: 'D×2' },
   { type: 'bjt', title: 'ترانزیستور BJT', symbolTag: 'Q' },
   { type: 'mosfet', title: 'ماسفت MOSFET', symbolTag: 'M' },
   { type: 'jfet', title: 'ترانزیستور JFET', symbolTag: 'J' },
@@ -214,11 +217,11 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
           })}
         </div>
 
-        {category === 'semi_audio' && (
-          <div className="mt-2.5 text-[11px] text-[#A09C92] leading-relaxed">
-            نوع ترانزیستور، پریسِت آپ‌امپ، ترانس صوتی و نوع میکروفون در پنل تنظیمات قابل تغییر است.
-          </div>
-        )}
+        <div className="mt-2.5 text-[11px] text-[#A09C92] leading-relaxed">
+          {category === 'basic'
+            ? 'مدل واقعی دیود (1N4007، شاتکی، زنر)، نوع خازن (ESR)، ترمیستور/LDR و هسته سلف در پنل تنظیمات قابل انتخاب است.'
+            : 'نوع ترانزیستور، پل دیود، دیود دوبل شاتکی، پریسِت آپ‌امپ، ترانس و میکروفون در پنل تنظیمات قابل تغییر است.'}
+        </div>
       </div>
 
       {/* Visualization & Canvas Controls */}

@@ -158,18 +158,22 @@ export class SimulationSession {
   }
 
   public updateLiveState(newState: CircuitState): void {
+    let paramsChanged = false;
     for (const comp of newState.components) {
       const dev = this.deviceMap.get(comp.id);
       if (dev) {
+        if (dev.component.params !== comp.params) {
+          paramsChanged = true;
+        }
         dev.component = comp;
       }
     }
     this.state = newState;
     const sig = this.computeSwitchSignature();
-    if (sig !== this.lastKnownTopologyHash) {
+    if (sig !== this.lastKnownTopologyHash || paramsChanged) {
       this.lastKnownTopologyHash = sig;
-      this.beCooldownSteps = 3;
-      this.dt = Math.min(this.dt, 1e-6);
+      this.beCooldownSteps = 2;
+      this.dt = Math.min(this.dt, 5e-6);
     }
   }
 
@@ -252,7 +256,7 @@ export class SimulationSession {
       if (dev.nlIdx >= 0) {
         const model = ComponentRegistry.get(dev.component.type);
         if (model?.initNlState) {
-          model.initNlState(dev, this.xCurr, this.nlVoltOld);
+          model.initNlState(dev, this.xCurr, this.nlVoltOld, this.numNodes);
         } else {
           const v0 = dev.nodes[0] > 0 ? this.xCurr[dev.nodes[0] - 1] : 0;
           const v1 = dev.nodes[1] > 0 ? this.xCurr[dev.nodes[1] - 1] : 0;
@@ -694,6 +698,8 @@ export function getComponentTypeLabelFa(type: ComponentType): string {
       return 'زمین (GND)';
     case 'resistor':
       return 'مقاومت';
+    case 'potentiometer':
+      return 'پتانسیومتر (ولوم)';
     case 'capacitor':
       return 'خازن';
     case 'inductor':
@@ -702,6 +708,10 @@ export function getComponentTypeLabelFa(type: ComponentType): string {
       return 'منبع ولتاژ';
     case 'diode':
       return 'دیود';
+    case 'bridge_rectifier':
+      return 'پل دیود (Bridge)';
+    case 'dual_diode':
+      return 'دیود دوبل شاتکی';
     case 'led':
       return 'دیود نورانی (LED)';
     case 'switch':

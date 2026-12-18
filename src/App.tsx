@@ -31,11 +31,30 @@ export function defaultParamsForType(type: ComponentType): ComponentParams {
     case 'ground':
       return {};
     case 'resistor':
-      return { resistance: 1000 };
+      return {
+        resistorType: 'carbon_film',
+        resistance: 1000,
+        powerRating: 0.25,
+        tolerance: 5,
+      };
+    case 'potentiometer':
+      return {
+        resistance: 10000,
+        potTaper: 'linear',
+        wiperPos: 50,
+      };
     case 'capacitor':
-      return { capacitance: 1e-6 };
+      return {
+        capType: 'electrolytic',
+        capacitance: 10e-6,
+        esr: 0.35,
+      };
     case 'inductor':
-      return { inductance: 1e-3 };
+      return {
+        inductorType: 'air_core',
+        inductance: 1e-3,
+        dcr: 0.05,
+      };
     case 'voltage_source':
       return {
         waveform: 'sine',
@@ -47,7 +66,17 @@ export function defaultParamsForType(type: ComponentType): ComponentParams {
         rInternal: 0.01,
       };
     case 'diode':
-      return { saturationCurrent: 2.5e-9, idealityFactor: 1.75 };
+      return {
+        diodeModel: '1N4148',
+        saturationCurrent: 2.52e-9,
+        idealityFactor: 1.75,
+        diodeRs: 0.568,
+        trr: 4e-9,
+      };
+    case 'bridge_rectifier':
+      return { bridgeModel: 'MB6S' };
+    case 'dual_diode':
+      return { dualDiodeModel: 'MBR20100CT', dualDiodeConfig: 'common_cathode' };
     case 'led':
       return { ledColor: 'red' };
     case 'switch':
@@ -68,7 +97,9 @@ export function defaultParamsForType(type: ComponentType): ComponentParams {
         couplingCoeff: 0.995,
         primaryCenterTap: false,
         secondaryCenterTap: false,
-        windingResistance: 0.1,
+        primaryWindingResistance: 0.5,
+        secondaryWindingResistance: 0.5,
+        windingResistance: 0.5,
       };
     case 'opamp':
       return {
@@ -104,6 +135,8 @@ function prefixForType(type: ComponentType): string {
       return 'GND';
     case 'resistor':
       return 'R';
+    case 'potentiometer':
+      return 'POT';
     case 'capacitor':
       return 'C';
     case 'inductor':
@@ -111,6 +144,10 @@ function prefixForType(type: ComponentType): string {
     case 'voltage_source':
       return 'V';
     case 'diode':
+      return 'D';
+    case 'bridge_rectifier':
+      return 'BR';
+    case 'dual_diode':
       return 'D';
     case 'led':
       return 'LED';

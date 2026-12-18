@@ -1,4 +1,11 @@
 import { CircuitComponent, ComponentType, LedColor } from '../types/circuit';
+import {
+  BRIDGE_MODELS,
+  computeEffectiveResistance,
+  computePotentiometerResistances,
+  DIODE_MODELS,
+  DUAL_DIODE_MODELS,
+} from './componentCatalog';
 
 export const SPICE_RELTOL = 1e-4;
 export const SPICE_VNTOL = 1e-6;
@@ -58,7 +65,7 @@ export interface ComponentModel {
   nonlinearStateCount?: number | ((comp: CircuitComponent) => number);
   hasDynamicState: boolean;
   dynamicStateCount?: number | ((comp: CircuitComponent) => number);
-  initNlState?: (dev: CompiledDevice, x: Float64Array, nlVoltOld: Float64Array) => void;
+  initNlState?: (dev: CompiledDevice, x: Float64Array, nlVoltOld: Float64Array, numNodes?: number) => void;
   stamp: (dev: CompiledDevice, ctx: StampContext) => void;
   computeCurrent: (
     dev: CompiledDevice,
@@ -211,7 +218,15 @@ export function fetlim(
   return { vLimited: vNew, limited: false };
 }
 
-export function getDiodeParams(comp: CircuitComponent): { Is: number; n: number } {
+export interface ResolvedDiodeParams {
+  Is: number;
+  n: number;
+  rs: number;
+  trr: number;
+  zenerV: number;
+}
+
+export function getDiodeParams(comp: CircuitComponent): ResolvedDiodeParams {
   if (comp.type === 'led') {
     const color: LedColor = comp.params.ledColor ?? 'red';
     const defaultParamsByColor: Record<LedColor, { Is: number; n: number }> = {
@@ -224,11 +239,32 @@ export function getDiodeParams(comp: CircuitComponent): { Is: number; n: number 
     return {
       Is: comp.params.saturationCurrent ?? def.Is,
       n: comp.params.idealityFactor ?? def.n,
+      rs: 0,
+      trr: 0,
+      zenerV: 0,
     };
   }
+
+  if (comp.params.diodeModel) {
+    const spec = DIODE_MODELS[comp.params.diodeModel];
+    return {
+      Is: comp.params.saturationCurrent ?? spec.Is,
+      n: comp.params.idealityFactor ?? spec.n,
+      rs: comp.params.diodeRs ?? spec.rs,
+      trr: comp.params.trr ?? spec.trr,
+      zenerV:
+        comp.params.diodeModel === 'zener'
+          ? Math.max(1.2, comp.params.zenerVoltage ?? spec.defaultZenerV ?? 5.1)
+          : 0,
+    };
+  }
+
   return {
     Is: comp.params.saturationCurrent ?? 2.5e-9,
     n: comp.params.idealityFactor ?? 1.75,
+    rs: comp.params.diodeRs ?? 0,
+    trr: comp.params.trr ?? 0,
+    zenerV: Math.max(0, comp.params.zenerVoltage ?? 0),
   };
 }
 
@@ -260,6 +296,56 @@ export function evaluateShockleyDiode(
   return {
     id: idMax + gdMax * dv + gmin * vd,
     gd: gdMax + gmin,
+  };
+}
+
+export function evaluateDiodeWithRs(
+  vTerm: number,
+  Is: number,
+  n: number,
+  rs: number,
+  gmin: number
+): { id: number; gd: number; idNoGmin: number; gdNoGmin: number } {
+  if (rs <= 1e-6) {
+    const res = evaluateShockleyDiode(vTerm, Is, n, 0);
+    return {
+      id: res.id + gmin * vTerm,
+      gd: res.gd + gmin,
+      idNoGmin: res.id,
+      gdNoGmin: res.gd,
+    };
+  }
+
+  const nVt = n * VT_300K;
+  const vCrit = nVt * Math.log(nVt / (Math.SQRT2 * Is));
+  let vd = vTerm <= vCrit ? vTerm : Math.min(vCrit + 12 * nVt, vTerm);
+  for (let iter = 0; iter < 16; iter++) {
+    const s = evaluateShockleyDiode(vd, Is, n, 0);
+    const f = vd + rs * s.id - vTerm;
+    if (Math.abs(f) < 1e-13) {
+      const gdTerm = s.gd / (1 + rs * s.gd);
+      return {
+        id: s.id + gmin * vTerm,
+        gd: gdTerm + gmin,
+        idNoGmin: s.id,
+        gdNoGmin: gdTerm,
+      };
+    }
+    const df = 1 + rs * s.gd;
+    let step = -f / df;
+    const maxStep = 5 * nVt;
+    if (step > maxStep) step = maxStep;
+    else if (step < -maxStep) step = -maxStep;
+    vd += step;
+  }
+
+  const s = evaluateShockleyDiode(vd, Is, n, 0);
+  const gdTerm = s.gd / (1 + rs * s.gd);
+  return {
+    id: s.id + gmin * vTerm,
+    gd: gdTerm + gmin,
+    idNoGmin: s.id,
+    gdNoGmin: gdTerm,
   };
 }
 
@@ -304,21 +390,49 @@ registerComponentModel({
   getPinCurrents: () => [0],
 });
 
-// 2. Resistor
+// 2. Resistor (Carbon, Metal Film, Shunt, NTC, PTC, LDR)
 registerComponentModel({
   type: 'resistor',
   extraUnknowns: 0,
   isNonlinear: false,
   hasDynamicState: false,
   stamp: (dev, ctx) => {
-    const r = Math.max(1e-6, dev.component.params.resistance ?? 1000);
+    const r = computeEffectiveResistance(dev.component);
     stampConductance(ctx, dev.nodes[0], dev.nodes[1], 1 / r);
   },
   computeCurrent: (dev, x) => {
-    const r = Math.max(1e-6, dev.component.params.resistance ?? 1000);
+    const r = computeEffectiveResistance(dev.component);
     const v0 = dev.nodes[0] > 0 ? x[dev.nodes[0] - 1] : 0;
     const v1 = dev.nodes[1] > 0 ? x[dev.nodes[1] - 1] : 0;
     return (v0 - v1) / r;
+  },
+});
+
+// 2b. Potentiometer (3-pin: 0=Pin1, 1=Wiper, 2=Pin2, Linear B / Audio Log A)
+registerComponentModel({
+  type: 'potentiometer',
+  extraUnknowns: 0,
+  isNonlinear: false,
+  hasDynamicState: false,
+  stamp: (dev, ctx) => {
+    const { rTop, rBot } = computePotentiometerResistances(dev.component);
+    stampConductance(ctx, dev.nodes[0], dev.nodes[1], 1 / rTop);
+    stampConductance(ctx, dev.nodes[1], dev.nodes[2], 1 / rBot);
+  },
+  computeCurrent: (dev, x) => {
+    const { rTop } = computePotentiometerResistances(dev.component);
+    const v1 = dev.nodes[0] > 0 ? x[dev.nodes[0] - 1] : 0;
+    const vW = dev.nodes[1] > 0 ? x[dev.nodes[1] - 1] : 0;
+    return (v1 - vW) / rTop;
+  },
+  getPinCurrents: (dev, x) => {
+    const { rTop, rBot } = computePotentiometerResistances(dev.component);
+    const v1 = dev.nodes[0] > 0 ? x[dev.nodes[0] - 1] : 0;
+    const vW = dev.nodes[1] > 0 ? x[dev.nodes[1] - 1] : 0;
+    const v2 = dev.nodes[2] > 0 ? x[dev.nodes[2] - 1] : 0;
+    const iTop = (v1 - vW) / rTop;
+    const iBot = (vW - v2) / rBot;
+    return [iTop, iBot - iTop, -iBot];
   },
 });
 
@@ -342,7 +456,7 @@ registerComponentModel({
   },
 });
 
-// 4. Capacitor
+// 4. Capacitor (supports Electrolytic, Ceramic MLCC, Film, Tantalum + real series ESR)
 registerComponentModel({
   type: 'capacitor',
   extraUnknowns: 0,
@@ -351,6 +465,7 @@ registerComponentModel({
   dynamicStateCount: 1,
   stamp: (dev, ctx) => {
     const c = Math.max(1e-15, dev.component.params.capacitance ?? 1e-6);
+    const esr = Math.max(0, dev.component.params.esr ?? 0);
     const n0 = dev.nodes[0];
     const n1 = dev.nodes[1];
 
@@ -362,23 +477,25 @@ registerComponentModel({
     const vcN = ctx.dynValN[dev.dynIdx];
     const icN = ctx.dynDerivN[dev.dynIdx];
 
+    let gC = 0;
+    let ieqC = 0;
     if (ctx.mode === 'be') {
-      const geq = c / ctx.dt;
-      const ieq = geq * vcN;
-      stampConductance(ctx, n0, n1, geq);
-      stampCurrentSource(ctx, n0, n1, -ieq);
+      gC = c / ctx.dt;
+      ieqC = gC * vcN;
     } else if (ctx.mode === 'tr') {
-      const geq = (2 * c) / ctx.dt;
-      const ieq = geq * vcN + icN;
-      stampConductance(ctx, n0, n1, geq);
-      stampCurrentSource(ctx, n0, n1, -ieq);
+      gC = (2 * c) / ctx.dt;
+      ieqC = gC * vcN + icN;
     } else if (ctx.mode === 'bdf2') {
       const vcMid = ctx.dynValMid[dev.dynIdx];
-      const geq = c / (TRBDF2_K_BDF * ctx.dt);
-      const ieq = geq * (TRBDF2_W1 * vcMid - TRBDF2_W0 * vcN);
-      stampConductance(ctx, n0, n1, geq);
-      stampCurrentSource(ctx, n0, n1, -ieq);
+      gC = c / (TRBDF2_K_BDF * ctx.dt);
+      ieqC = gC * (TRBDF2_W1 * vcMid - TRBDF2_W0 * vcN);
     }
+
+    const denom = 1 + gC * esr;
+    const gEff = gC / denom;
+    const ieqEff = ieqC / denom;
+    stampConductance(ctx, n0, n1, gEff);
+    stampCurrentSource(ctx, n0, n1, -ieqEff);
   },
   computeCurrent: (dev, _x, _numNodes, dynDeriv) => {
     return dynDeriv ? dynDeriv[dev.dynIdx] : 0;
@@ -396,23 +513,35 @@ registerComponentModel({
     outDeriv
   ) => {
     const c = Math.max(1e-15, dev.component.params.capacitance ?? 1e-6);
+    const esr = Math.max(0, dev.component.params.esr ?? 0);
     const v0 = dev.nodes[0] > 0 ? xSol[dev.nodes[0] - 1] : 0;
     const v1 = dev.nodes[1] > 0 ? xSol[dev.nodes[1] - 1] : 0;
     const vDiff = v0 - v1;
-    outVal[dev.dynIdx] = vDiff;
+
     if (mode === 'dc') {
+      outVal[dev.dynIdx] = vDiff;
       outDeriv[dev.dynIdx] = 0;
-    } else if (mode === 'be') {
-      const geq = c / dt;
-      outDeriv[dev.dynIdx] = geq * (vDiff - dynValN[dev.dynIdx]);
-    } else if (mode === 'tr') {
-      const geq = (2 * c) / dt;
-      outDeriv[dev.dynIdx] = geq * (vDiff - dynValN[dev.dynIdx]) - dynDerivN[dev.dynIdx];
-    } else if (mode === 'bdf2') {
-      const geq = c / (TRBDF2_K_BDF * dt);
-      const ieq = geq * (TRBDF2_W1 * dynValMid[dev.dynIdx] - TRBDF2_W0 * dynValN[dev.dynIdx]);
-      outDeriv[dev.dynIdx] = geq * vDiff - ieq;
+      return;
     }
+
+    let gC = 0;
+    let ieqC = 0;
+    if (mode === 'be') {
+      gC = c / dt;
+      ieqC = gC * dynValN[dev.dynIdx];
+    } else if (mode === 'tr') {
+      gC = (2 * c) / dt;
+      ieqC = gC * dynValN[dev.dynIdx] + dynDerivN[dev.dynIdx];
+    } else if (mode === 'bdf2') {
+      gC = c / (TRBDF2_K_BDF * dt);
+      ieqC = gC * (TRBDF2_W1 * dynValMid[dev.dynIdx] - TRBDF2_W0 * dynValN[dev.dynIdx]);
+    }
+
+    const denom = 1 + gC * esr;
+    const vcInternal = (vDiff + esr * ieqC) / denom;
+    const iCap = gC * vcInternal - ieqC;
+    outVal[dev.dynIdx] = vcInternal;
+    outDeriv[dev.dynIdx] = iCap;
   },
   computeLte: (dev, h, dynValN, dynValNext, dynDerivN, dynDerivMid, dynDerivNext) => {
     const c = Math.max(1e-15, dev.component.params.capacitance ?? 1e-6);
@@ -427,15 +556,34 @@ registerComponentModel({
   },
 });
 
-// 5. Inductor
+// 5. Inductor (Air-core, Ferrite-core, Power Choke with DCR and smooth Isat saturation)
+function evalInductorFlux(i: number, l0: number, iSat: number): { phi: number; lDiff: number } {
+  if (iSat <= 0) {
+    return { phi: l0 * i, lDiff: l0 };
+  }
+  const lMin = 0.08 * l0;
+  const ratio = i / iSat;
+  return {
+    phi: lMin * i + (l0 - lMin) * iSat * Math.atan(ratio),
+    lDiff: lMin + (l0 - lMin) / (1 + ratio * ratio),
+  };
+}
+
 registerComponentModel({
   type: 'inductor',
   extraUnknowns: 1,
-  isNonlinear: false,
+  isNonlinear: true,
+  nonlinearStateCount: 1,
   hasDynamicState: true,
   dynamicStateCount: 1,
+  initNlState: (dev, x, nlVoltOld, numNodes = 0) => {
+    nlVoltOld[dev.nlIdx] = x[numNodes + dev.branchIdx] ?? 0;
+  },
   stamp: (dev, ctx) => {
-    const l = Math.max(1e-12, dev.component.params.inductance ?? 1e-3);
+    const p = dev.component.params;
+    const l0 = Math.max(1e-12, p.inductance ?? 1e-3);
+    const dcr = Math.max(0, p.dcr ?? 0);
+    const iSat = p.iSat && p.iSat > 0 ? p.iSat : 0;
     const n0 = dev.nodes[0];
     const n1 = dev.nodes[1];
     const row = ctx.numNodes + dev.branchIdx;
@@ -450,47 +598,72 @@ registerComponentModel({
     }
 
     if (ctx.mode === 'dc') {
-      ctx.addA(row, row, -1e-9);
+      ctx.addA(row, row, -Math.max(1e-9, dcr));
       return;
     }
 
-    const ilN = ctx.dynValN[dev.dynIdx];
+    if (dcr > 0) {
+      ctx.addA(row, row, -dcr);
+    }
+
+    const iCurr = ctx.xCurr[row];
+    const iOld = ctx.nlVoltOld[dev.nlIdx];
+    let iLim = iCurr;
+    if (iSat > 0) {
+      const maxStep = 0.5 * iSat;
+      const diff = iCurr - iOld;
+      if (Math.abs(diff) > maxStep) {
+        iLim = iOld + Math.sign(diff) * maxStep;
+        ctx.nlLimitedFlag.limited = true;
+      }
+    }
+    ctx.nlVoltOld[dev.nlIdx] = iLim;
+
+    const { phi: phiCurr, lDiff } = evalInductorFlux(iLim, l0, iSat);
+    const phiN = ctx.dynValN[dev.dynIdx];
     const vlN = ctx.dynDerivN[dev.dynIdx];
 
     if (ctx.mode === 'be') {
-      const req = l / ctx.dt;
+      const req = lDiff / ctx.dt;
       ctx.addA(row, row, -req);
-      ctx.addB(row, -req * ilN);
+      ctx.addB(row, (phiCurr - phiN) / ctx.dt - req * iLim);
     } else if (ctx.mode === 'tr') {
-      const req = (2 * l) / ctx.dt;
+      const req = (2 * lDiff) / ctx.dt;
       ctx.addA(row, row, -req);
-      ctx.addB(row, -vlN - req * ilN);
+      ctx.addB(row, (2 / ctx.dt) * (phiCurr - phiN) - vlN - req * iLim);
     } else if (ctx.mode === 'bdf2') {
-      const ilMid = ctx.dynValMid[dev.dynIdx];
-      const req = l / (TRBDF2_K_BDF * ctx.dt);
+      const phiMid = ctx.dynValMid[dev.dynIdx];
+      const invDt = 1 / (TRBDF2_K_BDF * ctx.dt);
+      const req = lDiff * invDt;
       ctx.addA(row, row, -req);
-      ctx.addB(row, -req * (TRBDF2_W1 * ilMid - TRBDF2_W0 * ilN));
+      ctx.addB(row, (phiCurr - (TRBDF2_W1 * phiMid - TRBDF2_W0 * phiN)) * invDt - req * iLim);
     }
   },
   computeCurrent: (dev, x, numNodes) => {
     return x[numNodes + dev.branchIdx];
   },
   updateDynamicState: (dev, _mode, _dt, xSol, numNodes, _dvn, _ddn, _dvm, outVal, outDeriv) => {
+    const p = dev.component.params;
+    const l0 = Math.max(1e-12, p.inductance ?? 1e-3);
+    const dcr = Math.max(0, p.dcr ?? 0);
+    const iSat = p.iSat && p.iSat > 0 ? p.iSat : 0;
     const v0 = dev.nodes[0] > 0 ? xSol[dev.nodes[0] - 1] : 0;
     const v1 = dev.nodes[1] > 0 ? xSol[dev.nodes[1] - 1] : 0;
-    outVal[dev.dynIdx] = xSol[numNodes + dev.branchIdx];
-    outDeriv[dev.dynIdx] = v0 - v1;
+    const iBranch = xSol[numNodes + dev.branchIdx];
+    outVal[dev.dynIdx] = evalInductorFlux(iBranch, l0, iSat).phi;
+    outDeriv[dev.dynIdx] = v0 - v1 - dcr * iBranch;
   },
   computeLte: (dev, h, dynValN, dynValNext, dynDerivN, dynDerivMid, dynDerivNext) => {
-    const l = Math.max(1e-12, dev.component.params.inductance ?? 1e-3);
+    const l0 = Math.max(1e-12, dev.component.params.inductance ?? 1e-3);
     const idx = dev.dynIdx;
     const dividedDiff =
       (1 / TRBDF2_GAMMA) * dynDerivN[idx] -
       (1 / (TRBDF2_GAMMA * (1 - TRBDF2_GAMMA))) * dynDerivMid[idx] +
       (1 / (1 - TRBDF2_GAMMA)) * dynDerivNext[idx];
-    const errI = TRBDF2_K_ERR * (h / l) * Math.abs(dividedDiff);
-    const tolI = SPICE_RELTOL * Math.max(Math.abs(dynValNext[idx]), Math.abs(dynValN[idx])) + SPICE_ABSTOL;
-    return errI / tolI;
+    const errPhi = TRBDF2_K_ERR * h * Math.abs(dividedDiff);
+    const tolPhi =
+      SPICE_RELTOL * Math.max(Math.abs(dynValNext[idx]), Math.abs(dynValN[idx])) + l0 * SPICE_ABSTOL;
+    return errPhi / tolPhi;
   },
 });
 
@@ -578,8 +751,170 @@ registerComponentModel({
   },
 });
 
-// 8 & 9. Diode & LED (Shockley + pnjlim + Gmin)
-function stampJunction(dev: CompiledDevice, ctx: StampContext): void {
+// 8 & 9. Diode (1N4148, 1N4007, 1N5819, SS34, UF4007, BYV27, Zener) & LED
+const ZENER_IS = 1e-9;
+const ZENER_N = 1.25;
+const ZENER_NVT = ZENER_N * VT_300K;
+const ZENER_VK = ZENER_NVT * Math.log(5e-3 / ZENER_IS); // ~0.498V knee at IBV = 5mA
+
+function getZenerParams(zenerV: number, rs: number): { vShift: number; rz: number } {
+  return {
+    vShift: Math.max(0.2, zenerV - ZENER_VK),
+    rz: Math.min(4.0, Math.max(0.8, rs * 2)),
+  };
+}
+
+function evalDiodeRecoveryCurrent(
+  mode: StepMode,
+  dt: number,
+  qCurr: number,
+  qN: number,
+  qMid: number,
+  iDiffN: number
+): number {
+  if (mode === 'dc' || dt <= 0) return 0;
+  if (mode === 'be') return (qCurr - qN) / dt;
+  if (mode === 'tr') return (2 / dt) * (qCurr - qN) - iDiffN;
+  return (qCurr - (TRBDF2_W1 * qMid - TRBDF2_W0 * qN)) / (TRBDF2_K_BDF * dt);
+}
+
+registerComponentModel({
+  type: 'diode',
+  extraUnknowns: 0,
+  isNonlinear: true,
+  nonlinearStateCount: 2, // [vFwdLim, vZenerRevLim]
+  hasDynamicState: true,
+  dynamicStateCount: 1, // stored recovery charge Q = trr * max(0, Id)
+  initNlState: (dev, x, nlVoltOld) => {
+    const v0 = dev.nodes[0] > 0 ? x[dev.nodes[0] - 1] : 0;
+    const v1 = dev.nodes[1] > 0 ? x[dev.nodes[1] - 1] : 0;
+    const vd = v0 - v1;
+    const { rs, zenerV } = getDiodeParams(dev.component);
+    nlVoltOld[dev.nlIdx] = vd;
+    nlVoltOld[dev.nlIdx + 1] = zenerV > 0 ? -vd - getZenerParams(zenerV, rs).vShift : 0;
+  },
+  stamp: (dev, ctx) => {
+    const n0 = dev.nodes[0];
+    const n1 = dev.nodes[1];
+    const { Is, n, rs, trr, zenerV } = getDiodeParams(dev.component);
+    const nVt = n * VT_300K;
+    const vCrit = nVt * Math.log(nVt / (Math.SQRT2 * Is));
+
+    const vNew = ctx.nodeVolt(ctx.xCurr, n0) - ctx.nodeVolt(ctx.xCurr, n1);
+    const limF = pnjlim(vNew, ctx.nlVoltOld[dev.nlIdx], nVt, vCrit);
+    if (limF.limited) ctx.nlLimitedFlag.limited = true;
+    const vLim = limF.vLimited;
+    ctx.nlVoltOld[dev.nlIdx] = vLim;
+
+    const fwd = evaluateDiodeWithRs(vLim, Is, n, rs, ctx.gmin);
+    let gdTotal = fwd.gd;
+    let ieqTotal = fwd.id - fwd.gd * vLim;
+
+    // Reverse recovery minority-carrier charge storage (Q = trr * Id_fwd)
+    if (trr > 0 && ctx.mode !== 'dc' && ctx.dt > 0) {
+      const qCurr = fwd.idNoGmin > 0 ? trr * fwd.idNoGmin : 0;
+      const cDiff = fwd.idNoGmin > 0 ? trr * fwd.gdNoGmin : 0;
+      const qN = ctx.dynValN[dev.dynIdx];
+      const qMid = ctx.dynValMid[dev.dynIdx];
+      const iDiffN = ctx.dynDerivN[dev.dynIdx];
+      const iDiff = evalDiodeRecoveryCurrent(ctx.mode, ctx.dt, qCurr, qN, qMid, iDiffN);
+
+      const scale =
+        ctx.mode === 'be'
+          ? 1 / ctx.dt
+          : ctx.mode === 'tr'
+          ? 2 / ctx.dt
+          : 1 / (TRBDF2_K_BDF * ctx.dt);
+      const gDiff = cDiff * scale;
+      gdTotal += gDiff;
+      ieqTotal += iDiff - gDiff * vLim;
+    }
+
+    // Zener reverse breakdown junction
+    if (zenerV > 0) {
+      const { vShift, rz } = getZenerParams(zenerV, rs);
+      const vCritZ = ZENER_NVT * Math.log(ZENER_NVT / (Math.SQRT2 * ZENER_IS));
+      const vzNew = -vNew - vShift;
+      const limZ = pnjlim(vzNew, ctx.nlVoltOld[dev.nlIdx + 1], ZENER_NVT, vCritZ);
+      if (limZ.limited) ctx.nlLimitedFlag.limited = true;
+      const vzLim = limZ.vLimited;
+      ctx.nlVoltOld[dev.nlIdx + 1] = vzLim;
+
+      const rev = evaluateDiodeWithRs(vzLim, ZENER_IS, ZENER_N, rz, 0);
+      gdTotal += rev.gd;
+      ieqTotal += -rev.id + rev.gd * (vzLim + vShift);
+    }
+
+    stampConductance(ctx, n0, n1, gdTotal);
+    stampCurrentSource(ctx, n0, n1, ieqTotal);
+  },
+  updateDynamicState: (
+    dev,
+    mode,
+    dt,
+    xSol,
+    _numNodes,
+    dynValN,
+    dynDerivN,
+    dynValMid,
+    outVal,
+    outDeriv
+  ) => {
+    const { Is, n, rs, trr } = getDiodeParams(dev.component);
+    if (trr <= 0) {
+      outVal[dev.dynIdx] = 0;
+      outDeriv[dev.dynIdx] = 0;
+      return;
+    }
+    const v0 = dev.nodes[0] > 0 ? xSol[dev.nodes[0] - 1] : 0;
+    const v1 = dev.nodes[1] > 0 ? xSol[dev.nodes[1] - 1] : 0;
+    const fwd = evaluateDiodeWithRs(v0 - v1, Is, n, rs, 0);
+    const qCurr = fwd.idNoGmin > 0 ? trr * fwd.idNoGmin : 0;
+    outVal[dev.dynIdx] = qCurr;
+    outDeriv[dev.dynIdx] = evalDiodeRecoveryCurrent(
+      mode,
+      dt,
+      qCurr,
+      dynValN[dev.dynIdx],
+      dynValMid[dev.dynIdx],
+      dynDerivN[dev.dynIdx]
+    );
+  },
+  computeLte: (dev, h, dynValN, dynValNext, dynDerivN, dynDerivMid, dynDerivNext) => {
+    const { trr } = getDiodeParams(dev.component);
+    if (trr <= 0) return 0;
+    const idx = dev.dynIdx;
+    const dividedDiff =
+      (1 / TRBDF2_GAMMA) * dynDerivN[idx] -
+      (1 / (TRBDF2_GAMMA * (1 - TRBDF2_GAMMA))) * dynDerivMid[idx] +
+      (1 / (1 - TRBDF2_GAMMA)) * dynDerivNext[idx];
+    const errQ = TRBDF2_K_ERR * h * Math.abs(dividedDiff);
+    const tolQ =
+      SPICE_RELTOL * Math.max(Math.abs(dynValNext[idx]), Math.abs(dynValN[idx])) +
+      trr * 1e-6 +
+      1e-14;
+    return errQ / tolQ;
+  },
+  computeCurrent: (dev, x, _numNodes, dynDeriv, gmin = SPICE_ABSTOL) => {
+    const n0 = dev.nodes[0];
+    const n1 = dev.nodes[1];
+    const v0 = n0 > 0 ? x[n0 - 1] : 0;
+    const v1 = n1 > 0 ? x[n1 - 1] : 0;
+    const vd = v0 - v1;
+    const { Is, n, rs, trr, zenerV } = getDiodeParams(dev.component);
+    let iTot = evaluateDiodeWithRs(vd, Is, n, rs, gmin).id;
+    if (zenerV > 0) {
+      const { vShift, rz } = getZenerParams(zenerV, rs);
+      iTot -= evaluateDiodeWithRs(-vd - vShift, ZENER_IS, ZENER_N, rz, 0).id;
+    }
+    if (trr > 0 && dynDeriv && dev.dynIdx >= 0) {
+      iTot += dynDeriv[dev.dynIdx];
+    }
+    return iTot;
+  },
+});
+
+function stampLedJunction(dev: CompiledDevice, ctx: StampContext): void {
   const n0 = dev.nodes[0];
   const n1 = dev.nodes[1];
   const { Is, n } = getDiodeParams(dev.component);
@@ -599,7 +934,7 @@ function stampJunction(dev: CompiledDevice, ctx: StampContext): void {
   stampCurrentSource(ctx, n0, n1, ieq);
 }
 
-function computeJunctionCurrent(
+function computeLedCurrent(
   dev: CompiledDevice,
   x: Float64Array,
   _numNodes: number,
@@ -615,23 +950,154 @@ function computeJunctionCurrent(
 }
 
 registerComponentModel({
-  type: 'diode',
-  extraUnknowns: 0,
-  isNonlinear: true,
-  nonlinearStateCount: 1,
-  hasDynamicState: false,
-  stamp: stampJunction,
-  computeCurrent: computeJunctionCurrent,
-});
-
-registerComponentModel({
   type: 'led',
   extraUnknowns: 0,
   isNonlinear: true,
   nonlinearStateCount: 1,
   hasDynamicState: false,
-  stamp: stampJunction,
-  computeCurrent: computeJunctionCurrent,
+  stamp: stampLedJunction,
+  computeCurrent: computeLedCurrent,
+});
+
+// 9b. 4-Pin Full-Wave Bridge Rectifier (Pins: 0=AC1, 1=AC2, 2=+, 3=-)
+const BRIDGE_DIODE_PAIRS: ReadonlyArray<[number, number]> = [
+  [0, 2], // D1: AC1 -> +
+  [1, 2], // D2: AC2 -> +
+  [3, 0], // D3: - -> AC1
+  [3, 1], // D4: - -> AC2
+];
+
+registerComponentModel({
+  type: 'bridge_rectifier',
+  extraUnknowns: 0,
+  isNonlinear: true,
+  nonlinearStateCount: 4,
+  hasDynamicState: false,
+  initNlState: (dev, x, nlVoltOld) => {
+    for (let k = 0; k < 4; k++) {
+      const [pA, pK] = BRIDGE_DIODE_PAIRS[k];
+      const vA = dev.nodes[pA] > 0 ? x[dev.nodes[pA] - 1] : 0;
+      const vK = dev.nodes[pK] > 0 ? x[dev.nodes[pK] - 1] : 0;
+      nlVoltOld[dev.nlIdx + k] = vA - vK;
+    }
+  },
+  stamp: (dev, ctx) => {
+    const spec = BRIDGE_MODELS[dev.component.params.bridgeModel ?? 'MB6S'];
+    const nVt = spec.n * VT_300K;
+    const vCrit = nVt * Math.log(nVt / (Math.SQRT2 * spec.Is));
+
+    for (let k = 0; k < 4; k++) {
+      const [pA, pK] = BRIDGE_DIODE_PAIRS[k];
+      const nA = dev.nodes[pA];
+      const nK = dev.nodes[pK];
+      const vNew = ctx.nodeVolt(ctx.xCurr, nA) - ctx.nodeVolt(ctx.xCurr, nK);
+      const lim = pnjlim(vNew, ctx.nlVoltOld[dev.nlIdx + k], nVt, vCrit);
+      if (lim.limited) ctx.nlLimitedFlag.limited = true;
+      ctx.nlVoltOld[dev.nlIdx + k] = lim.vLimited;
+
+      const { id, gd } = evaluateDiodeWithRs(lim.vLimited, spec.Is, spec.n, spec.rs, ctx.gmin);
+      stampConductance(ctx, nA, nK, gd);
+      stampCurrentSource(ctx, nA, nK, id - gd * lim.vLimited);
+    }
+  },
+  computeCurrent: (dev, x, _numNodes, _dynDeriv, gmin = SPICE_ABSTOL) => {
+    const spec = BRIDGE_MODELS[dev.component.params.bridgeModel ?? 'MB6S'];
+    const vAC1 = dev.nodes[0] > 0 ? x[dev.nodes[0] - 1] : 0;
+    const vAC2 = dev.nodes[1] > 0 ? x[dev.nodes[1] - 1] : 0;
+    const vPlus = dev.nodes[2] > 0 ? x[dev.nodes[2] - 1] : 0;
+    const i1 = evaluateDiodeWithRs(vAC1 - vPlus, spec.Is, spec.n, spec.rs, gmin).id;
+    const i2 = evaluateDiodeWithRs(vAC2 - vPlus, spec.Is, spec.n, spec.rs, gmin).id;
+    return i1 + i2;
+  },
+  getPinCurrents: (dev, x, _numNodes, _dynDeriv, gmin = SPICE_ABSTOL) => {
+    const spec = BRIDGE_MODELS[dev.component.params.bridgeModel ?? 'MB6S'];
+    const v = dev.nodes.map((nid) => (nid > 0 ? x[nid - 1] : 0));
+    const pinCurr = [0, 0, 0, 0];
+    for (let k = 0; k < 4; k++) {
+      const [pA, pK] = BRIDGE_DIODE_PAIRS[k];
+      const id = evaluateDiodeWithRs(v[pA] - v[pK], spec.Is, spec.n, spec.rs, gmin).id;
+      pinCurr[pA] += id;
+      pinCurr[pK] -= id;
+    }
+    return pinCurr;
+  },
+});
+
+// 9c. 3-Pin Dual Diode / Dual Schottky (Pins: 0=Pin1, 1=COM, 2=Pin2)
+function getDualDiodePairs(comp: CircuitComponent): {
+  pairs: ReadonlyArray<[number, number]>;
+  Is: number;
+  n: number;
+  rs: number;
+} {
+  const spec = DUAL_DIODE_MODELS[comp.params.dualDiodeModel ?? 'MBR20100CT'];
+  const cfg = comp.params.dualDiodeConfig ?? spec.config;
+  const pairs: ReadonlyArray<[number, number]> =
+    cfg === 'common_anode'
+      ? [
+          [1, 0], // COM -> Pin1
+          [1, 2], // COM -> Pin2
+        ]
+      : [
+          [0, 1], // Pin1 -> COM
+          [2, 1], // Pin2 -> COM
+        ];
+  return { pairs, Is: spec.Is, n: spec.n, rs: spec.rs };
+}
+
+registerComponentModel({
+  type: 'dual_diode',
+  extraUnknowns: 0,
+  isNonlinear: true,
+  nonlinearStateCount: 2,
+  hasDynamicState: false,
+  initNlState: (dev, x, nlVoltOld) => {
+    const { pairs } = getDualDiodePairs(dev.component);
+    for (let k = 0; k < 2; k++) {
+      const [pA, pK] = pairs[k];
+      const vA = dev.nodes[pA] > 0 ? x[dev.nodes[pA] - 1] : 0;
+      const vK = dev.nodes[pK] > 0 ? x[dev.nodes[pK] - 1] : 0;
+      nlVoltOld[dev.nlIdx + k] = vA - vK;
+    }
+  },
+  stamp: (dev, ctx) => {
+    const { pairs, Is, n, rs } = getDualDiodePairs(dev.component);
+    const nVt = n * VT_300K;
+    const vCrit = nVt * Math.log(nVt / (Math.SQRT2 * Is));
+
+    for (let k = 0; k < 2; k++) {
+      const [pA, pK] = pairs[k];
+      const nA = dev.nodes[pA];
+      const nK = dev.nodes[pK];
+      const vNew = ctx.nodeVolt(ctx.xCurr, nA) - ctx.nodeVolt(ctx.xCurr, nK);
+      const lim = pnjlim(vNew, ctx.nlVoltOld[dev.nlIdx + k], nVt, vCrit);
+      if (lim.limited) ctx.nlLimitedFlag.limited = true;
+      ctx.nlVoltOld[dev.nlIdx + k] = lim.vLimited;
+
+      const { id, gd } = evaluateDiodeWithRs(lim.vLimited, Is, n, rs, ctx.gmin);
+      stampConductance(ctx, nA, nK, gd);
+      stampCurrentSource(ctx, nA, nK, id - gd * lim.vLimited);
+    }
+  },
+  computeCurrent: (dev, x, _numNodes, _dynDeriv, gmin = SPICE_ABSTOL) => {
+    const { pairs, Is, n, rs } = getDualDiodePairs(dev.component);
+    const v = dev.nodes.map((nid) => (nid > 0 ? x[nid - 1] : 0));
+    const i1 = evaluateDiodeWithRs(v[pairs[0][0]] - v[pairs[0][1]], Is, n, rs, gmin).id;
+    const i2 = evaluateDiodeWithRs(v[pairs[1][0]] - v[pairs[1][1]], Is, n, rs, gmin).id;
+    return i1 + i2;
+  },
+  getPinCurrents: (dev, x, _numNodes, _dynDeriv, gmin = SPICE_ABSTOL) => {
+    const { pairs, Is, n, rs } = getDualDiodePairs(dev.component);
+    const v = dev.nodes.map((nid) => (nid > 0 ? x[nid - 1] : 0));
+    const pinCurr = [0, 0, 0];
+    for (let k = 0; k < 2; k++) {
+      const [pA, pK] = pairs[k];
+      const id = evaluateDiodeWithRs(v[pA] - v[pK], Is, n, rs, gmin).id;
+      pinCurr[pA] += id;
+      pinCurr[pK] -= id;
+    }
+    return pinCurr;
+  },
 });
 
 // ============================================================================
@@ -895,18 +1361,18 @@ registerComponentModel({
   },
 });
 
-// 12. Transformer (Coupled Inductors with optional Primary & Secondary Center-Taps)
+// 12. Transformer (Coupled Inductors with Primary/Secondary Rw & Center-Taps)
 interface TransformerWinding {
   pinA: number;
   pinB: number;
   side: 'p' | 's';
   L: number;
+  rw: number;
 }
 
 function getTransformerWindings(comp: CircuitComponent): {
   windings: TransformerWinding[];
   M: number[][];
-  rw: number;
 } {
   const p = comp.params;
   const L1 = Math.max(1e-6, p.primaryInductance ?? 0.1);
@@ -914,7 +1380,8 @@ function getTransformerWindings(comp: CircuitComponent): {
   const L2 = L1 * ratio * ratio;
   const k = Math.min(0.999, Math.max(0.0, p.couplingCoeff ?? 0.995));
   const kTight = Math.max(0.9998, k);
-  const rw = Math.max(1e-3, p.windingResistance ?? 0.1);
+  const rwPrim = Math.max(1e-3, p.primaryWindingResistance ?? p.windingResistance ?? 0.1);
+  const rwSec = Math.max(1e-3, p.secondaryWindingResistance ?? p.windingResistance ?? 0.1);
 
   const primCT = Boolean(p.primaryCenterTap);
   const secCT = Boolean(p.secondaryCenterTap);
@@ -925,20 +1392,20 @@ function getTransformerWindings(comp: CircuitComponent): {
   let idx = 2;
   if (primCT) {
     const pctIdx = idx++;
-    windings.push({ pinA: 0, pinB: pctIdx, side: 'p', L: L1 / 4 });
-    windings.push({ pinA: pctIdx, pinB: 1, side: 'p', L: L1 / 4 });
+    windings.push({ pinA: 0, pinB: pctIdx, side: 'p', L: L1 / 4, rw: rwPrim / 2 });
+    windings.push({ pinA: pctIdx, pinB: 1, side: 'p', L: L1 / 4, rw: rwPrim / 2 });
   } else {
-    windings.push({ pinA: 0, pinB: 1, side: 'p', L: L1 });
+    windings.push({ pinA: 0, pinB: 1, side: 'p', L: L1, rw: rwPrim });
   }
 
   const s1Idx = idx++;
   const s2Idx = idx++;
   if (secCT) {
     const sctIdx = idx++;
-    windings.push({ pinA: s1Idx, pinB: sctIdx, side: 's', L: L2 / 4 });
-    windings.push({ pinA: sctIdx, pinB: s2Idx, side: 's', L: L2 / 4 });
+    windings.push({ pinA: s1Idx, pinB: sctIdx, side: 's', L: L2 / 4, rw: rwSec / 2 });
+    windings.push({ pinA: sctIdx, pinB: s2Idx, side: 's', L: L2 / 4, rw: rwSec / 2 });
   } else {
-    windings.push({ pinA: s1Idx, pinB: s2Idx, side: 's', L: L2 });
+    windings.push({ pinA: s1Idx, pinB: s2Idx, side: 's', L: L2, rw: rwSec });
   }
 
   const wCount = windings.length;
@@ -954,7 +1421,7 @@ function getTransformerWindings(comp: CircuitComponent): {
     }
   }
 
-  return { windings, M, rw };
+  return { windings, M };
 }
 
 function getTransformerWindingCount(comp: CircuitComponent): number {
@@ -968,7 +1435,7 @@ registerComponentModel({
   hasDynamicState: true,
   dynamicStateCount: getTransformerWindingCount,
   stamp: (dev, ctx) => {
-    const { windings, M, rw } = getTransformerWindings(dev.component);
+    const { windings, M } = getTransformerWindings(dev.component);
     const W = windings.length;
 
     for (let i = 0; i < W; i++) {
@@ -985,8 +1452,8 @@ registerComponentModel({
         ctx.addA(row, nB - 1, -1);
       }
 
-      // Winding resistance
-      ctx.addA(row, row, -rw);
+      // Independent winding resistance
+      ctx.addA(row, row, -windings[i].rw);
 
       if (ctx.mode === 'dc') continue;
 
@@ -1026,7 +1493,7 @@ registerComponentModel({
     return pinCurr;
   },
   updateDynamicState: (dev, _mode, _dt, xSol, numNodes, _dvn, _ddn, _dvm, outVal, outDeriv) => {
-    const { windings, rw } = getTransformerWindings(dev.component);
+    const { windings } = getTransformerWindings(dev.component);
     for (let i = 0; i < windings.length; i++) {
       const nA = dev.nodes[windings[i].pinA];
       const nB = dev.nodes[windings[i].pinB];
@@ -1034,7 +1501,7 @@ registerComponentModel({
       const vB = nB > 0 ? xSol[nB - 1] : 0;
       const Iw = xSol[numNodes + dev.branchIdx + i];
       outVal[dev.dynIdx + i] = Iw;
-      outDeriv[dev.dynIdx + i] = vA - vB - rw * Iw;
+      outDeriv[dev.dynIdx + i] = vA - vB - windings[i].rw * Iw;
     }
   },
   computeLte: (dev, h, dynValN, dynValNext, dynDerivN, dynDerivMid, dynDerivNext) => {

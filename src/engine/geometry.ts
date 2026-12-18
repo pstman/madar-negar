@@ -29,6 +29,11 @@ export const COMPONENT_PIN_DEFS: Record<ComponentType, PinDef[]> = {
     { name: '1', dx: -40, dy: 0 },
     { name: '2', dx: 40, dy: 0 },
   ],
+  potentiometer: [
+    { name: '1', dx: -40, dy: 0 },
+    { name: 'W', dx: 0, dy: -40 },
+    { name: '2', dx: 40, dy: 0 },
+  ],
   capacitor: [
     { name: '+', dx: -40, dy: 0 },
     { name: '-', dx: 40, dy: 0 },
@@ -44,6 +49,17 @@ export const COMPONENT_PIN_DEFS: Record<ComponentType, PinDef[]> = {
   diode: [
     { name: 'A', dx: -40, dy: 0 },
     { name: 'K', dx: 40, dy: 0 },
+  ],
+  bridge_rectifier: [
+    { name: 'AC1', dx: -40, dy: -20 },
+    { name: 'AC2', dx: -40, dy: 20 },
+    { name: '+', dx: 40, dy: -20 },
+    { name: '-', dx: 40, dy: 20 },
+  ],
+  dual_diode: [
+    { name: '1', dx: -40, dy: -20 },
+    { name: 'COM', dx: 40, dy: 0 },
+    { name: '2', dx: -40, dy: 20 },
   ],
   led: [
     { name: 'A', dx: -40, dy: 0 },
