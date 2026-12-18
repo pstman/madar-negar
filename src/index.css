@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Vazirmatn', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Matte Charcoal & Warm Gold Engineering Theme Tokens */
+    --bg-app: #0B0B0D;
+    --bg-chrome: #111114;
+    --bg-panel: #18181C;
+    --bg-surface: #1D1D22;
+    --border-subtle: #2E2E35;
+    --border-gold: rgba(212, 175, 55, 0.2);
+
+    --accent-gold: #D4AF37;
+    --accent-gold-bright: #E5B84B;
+    --accent-amber: #F3C669;
+    --accent-bronze: #B8860B;
+
+    --text-primary: #F2EFE9;
+    --text-secondary: #A09C92;
+
+    --canvas-bg: #0E0E10;
+    --canvas-grid: #222226;
+    --scope-bg: #050507;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    overflow: hidden;
+    height: 100%;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom slim charcoal & gold engineering scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #111114;
+}
+::-webkit-scrollbar-thumb {
+  background: #2E2E35;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B8860B;
+}
+
+@keyframes flowDash {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.wire-flow-anim {
+  animation: flowDash 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wire-flow-anim {
+    animation: none;
+  }
+}

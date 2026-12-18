@@ -1,0 +1,6 @@
+{
+  "name": "مدارنگار | شبیه‌ساز دقیق مدارهای الکتریکی",
+  "description": "شبیه‌ساز تحت وب مدارهای الکتریکی با موتور تحلیل MNA ۶۴ بیتی، حلگر TR-BDF2، بررسی قوانین الکتریکی (ERC) و اسیلوسکوپ زنده چندکاناله.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
