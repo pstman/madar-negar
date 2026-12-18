@@ -6,7 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    Base: './',
+    base: '/madar-negar/',
     plugins: [
       react(),
       tailwindcss(),
